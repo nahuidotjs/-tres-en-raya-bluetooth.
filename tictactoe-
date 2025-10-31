@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#3B82F6">
+    <title>Tres en Raya Bluetooth</title>
+    <link rel="manifest" href="manifest.json">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { margin: 0; padding: 0; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel" data-type="module">
+        const { useState, useEffect } = React;
+
+        const BluetoothTicTacToe = () => {
+          const [board, setBoard] = useState(Array(9).fill(null));
+          const [isXNext, setIsXNext] = useState(true);
+          const [winner, setWinner] = useState(null);
+          const [isConnected, setIsConnected] = useState(false);
+          const [playerSymbol, setPlayerSymbol] = useState(null);
+          const [isHost, setIsHost] = useState(false);
+          const [device, setDevice] = useState(null);
+          const [characteristic, setCharacteristic] = useState(null);
+          const [scores, setScores] = useState({ X: 0, O: 0, empates: 0 });
+
+          const lines = [
+            [0, 1, 2], [3, 4, 5], [6, 7, 8],
+            [0, 3, 6], [1, 4, 7], [2, 5, 8],
+            [0, 4, 8], [2, 4, 6]
+          ];
+
+          const calculateWinner = (squares) => {
+            for (let line of lines) {
+              const [a, b, c] = line;
+              if (squares[a] && squares[a] === squares[b] && squares[a] === squares[c]) {
+                return { winner: squares[a], line };
+              }
+            }
+            return null;
+          };
+
+          useEffect(() => {
+            const result = calculateWinner(board);
+            if (result) {
+              setWinner(result.winner);
+              setScores(prev => ({ ...prev, [result.winner]: prev[result.winner] + 1 }));
+            } else if (board.every(square => square !== null)) {
+              setWinner('empate');
+              setScores(prev => ({ ...prev, empates: prev.empates + 1 }));
+            }
+          }, [board]);
+
+          const connectAsPrimary = async () => {
+            try {
+              if (!navigator.bluetooth) {
+                alert('Bluetooth no está disponible en este navegador. Usa Chrome en Android.');
+                return;
+              }
+
+              const dev = await navigator.bluetooth.requestDevice({
+                filters: [{ services: ['battery_service'] }],
+                optionalServices: ['battery_service']
+              });
+
+              const server = await dev.gatt.connect();
+              const service = await server.getPrimaryService('battery_service');
+              const char = await service.getCharacteristic('battery_level');
+
+              setDevice(dev);
+              setCharacteristic(char);
+              setIsConnected(true);
+              setIsHost(true);
+              setPlayerSymbol('X');
+
+              await char.startNotifications();
+              char.addEventListener('characteristicvaluechanged', handleDataReceived);
+
+              alert('¡Conectado como Jugador X (Host)!');
+            } catch (error) {
+              console.error('Error conectando Bluetooth:', error);
+              alert('Error al conectar: ' + error.message);
+            }
+          };
+
+          const connectAsSecondary = async () => {
+            try {
+              if (!navigator.bluetooth) {
+                alert('Bluetooth no está disponible en este navegador. Usa Chrome en Android.');
+                return;
+              }
+
+              const dev = await navigator.bluetooth.requestDevice({
+                filters: [{ services: ['battery_service'] }],
+                optionalServices: ['battery_service']
+              });
+
+              const server = await dev.gatt.connect();
+              const service = await server.getPrimaryService('battery_service');
+              const char = await service.getCharacteristic('battery_level');
+
+              setDevice(dev);
+              setCharacteristic(char);
+              setIsConnected(true);
+              setIsHost(false);
+              setPlayerSymbol('O');
+
+              await char.startNotifications();
+              char.addEventListener('characteristicvaluechanged', handleDataReceived);
+
+              alert('¡Conectado como Jugador O!');
+            } catch (error) {
+              console.error('Error conectando Bluetooth:', error);
+              alert('Error al conectar: ' + error.message);
+            }
+          };
+
+          const handleDataReceived = (event) => {
+            const value = event.target.value.getUint8(0);
+            const position = value;
+            if (position < 9) {
+              handleRemoteMove(position);
+            } else if (position === 99) {
+              resetGame();
+            }
+          };
+
+          const handleRemoteMove = (position) => {
+            setBoard(prev => {
+              const newBoard = [...prev];
+              newBoard[position] = !isXNext ? 'X' : 'O';
+              return newBoard;
+            });
+            setIsXNext(prev => !prev);
+          };
+
+          const sendMove = async (position) => {
+            if (characteristic) {
+              try {
+                const data = new Uint8Array([position]);
+                await characteristic.writeValue(data);
+              } catch (error) {
+                console.error('Error enviando movimiento:', error);
+              }
+            }
+          };
+
+          const handleClick = (index) => {
+            if (board[index] || winner) return;
+            
+            const currentPlayer = isXNext ? 'X' : 'O';
+            if (isConnected && currentPlayer !== playerSymbol) {
+              alert('¡No es tu turno!');
+              return;
+            }
+
+            const newBoard = [...board];
+            newBoard[index] = currentPlayer;
+            setBoard(newBoard);
+            setIsXNext(!isXNext);
+
+            if (isConnected) {
+              sendMove(index);
+            }
+          };
+
+          const resetGame = () => {
+            setBoard(Array(9).fill(null));
+            setIsXNext(true);
+            setWinner(null);
+            
+            if (isConnected && characteristic) {
+              const data = new Uint8Array([99]);
+              characteristic.writeValue(data).catch(err => console.error(err));
+            }
+          };
+
+          const disconnect = () => {
+            if (device && device.gatt.connected) {
+              device.gatt.disconnect();
+            }
+            setIsConnected(false);
+            setPlayerSymbol(null);
+            setIsHost(false);
+            setDevice(null);
+            setCharacteristic(null);
+            resetGame();
+          };
+
+          const renderSquare = (index) => {
+            const winResult = calculateWinner(board);
+            const isWinningSquare = winResult && winResult.line.includes(index);
+            
+            return React.createElement('button', {
+              onClick: () => handleClick(index),
+              className: `w-24 h-24 border-4 border-blue-600 text-5xl font-bold transition-all
+                ${board[index] === 'X' ? 'text-blue-500' : 'text-red-500'}
+                ${isWinningSquare ? 'bg-yellow-200' : 'bg-white hover:bg-gray-100'}
+                ${!board[index] && !winner ? 'cursor-pointer' : 'cursor-not-allowed'}
+                disabled:opacity-50`,
+              disabled: board[index] || winner
+            }, board[index]);
+          };
+
+          return React.createElement('div', {
+            className: 'min-h-screen bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center p-4'
+          }, 
+            React.createElement('div', {
+              className: 'bg-white rounded-3xl shadow-2xl p-8 max-w-md w-full'
+            },
+              React.createElement('h1', {
+                className: 'text-4xl font-bold text-center mb-6 text-gray-800'
+              }, 'Tres en Raya'),
+
+              !isConnected ? 
+                React.createElement('div', { className: 'space-y-4 mb-6' },
+                  React.createElement('div', { className: 'bg-blue-50 p-4 rounded-lg' },
+                    React.createElement('p', { className: 'text-sm text-gray-700 mb-4' },
+                      React.createElement('strong', null, 'Modo Bluetooth:'), ' Conecta dos dispositivos para jugar'
+                    ),
+                    React.createElement('div', { className: 'space-y-2' },
+                      React.createElement('button', {
+                        onClick: connectAsPrimary,
+                        className: 'w-full bg-blue-600 text-white py-3 rounded-lg font-semibold hover:bg-blue-700 transition'
+                      }, '📡 Crear partida (Jugador X)'),
+                      React.createElement('button', {
+                        onClick: connectAsSecondary,
+                        className: 'w-full bg-green-600 text-white py-3 rounded-lg font-semibold hover:bg-green-700 transition'
+                      }, '👥 Unirse (Jugador O)')
+                    )
+                  ),
+                  React.createElement('div', { className: 'bg-gray-50 p-4 rounded-lg' },
+                    React.createElement('p', { className: 'text-sm text-gray-700' },
+                      React.createElement('strong', null, 'Modo Local:'), ' O juega aquí mismo sin Bluetooth'
+                    )
+                  )
+                )
+              :
+                React.createElement('div', { className: 'mb-4 bg-green-50 p-3 rounded-lg flex items-center justify-between' },
+                  React.createElement('span', { className: 'text-green-700 font-semibold' },
+                    `📡 Conectado como ${playerSymbol}`
+                  ),
+                  React.createElement('button', {
+                    onClick: disconnect,
+                    className: 'text-red-600 hover:text-red-700 text-sm'
+                  }, 'Desconectar')
+                ),
+
+              React.createElement('div', { className: 'bg-gray-100 p-4 rounded-lg mb-6' },
+                React.createElement('div', { className: 'flex justify-between items-center' },
+                  React.createElement('div', { className: 'text-center' },
+                    React.createElement('div', { className: 'text-3xl font-bold text-blue-500' }, scores.X),
+                    React.createElement('div', { className: 'text-sm text-gray-600' }, 'Jugador X')
+                  ),
+                  React.createElement('div', { className: 'text-center' },
+                    React.createElement('div', { className: 'text-3xl font-bold text-gray-500' }, scores.empates),
+                    React.createElement('div', { className: 'text-sm text-gray-600' }, 'Empates')
+                  ),
+                  React.createElement('div', { className: 'text-center' },
+                    React.createElement('div', { className: 'text-3xl font-bold text-red-500' }, scores.O),
+                    React.createElement('div', { className: 'text-sm text-gray-600' }, 'Jugador O')
+                  )
+                )
+              ),
+
+              winner && React.createElement('div', { className: 'mb-4 p-4 bg-yellow-100 rounded-lg text-center' },
+                React.createElement('p', { className: 'text-xl font-bold text-gray-800' },
+                  winner === 'empate' ? '¡Empate! 🤝' : `¡Ganó ${winner}! 🏆`
+                )
+              ),
+
+              !winner && React.createElement('div', { className: 'mb-4 text-center' },
+                React.createElement('p', { className: 'text-lg font-semibold text-gray-700' },
+                  'Turno: ',
+                  React.createElement('span', { className: isXNext ? 'text-blue-500' : 'text-red-500' },
+                    isXNext ? 'X' : 'O'
+                  )
+                ),
+                isConnected && React.createElement('p', { className: 'text-sm text-gray-600' },
+                  (isXNext ? 'X' : 'O') === playerSymbol ? 'Tu turno ⏳' : 'Esperando... ⌛'
+                )
+              ),
+
+              React.createElement('div', { 
+                className: 'grid grid-cols-3 gap-2 mb-6 justify-center mx-auto',
+                style: { width: 'fit-content' }
+              }, [0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => renderSquare(i))),
+
+              React.createElement('button', {
+                onClick: resetGame,
+                className: 'w-full bg-purple-600 text-white py-3 rounded-lg font-semibold hover:bg-purple-700 transition'
+              }, '🔄 Nueva Partida'),
+
+              !navigator.bluetooth && React.createElement('div', { className: 'mt-4 bg-yellow-50 p-3 rounded-lg' },
+                React.createElement('p', { className: 'text-xs text-yellow-800' },
+                  '⚠️ Bluetooth Web API no disponible. Usa Chrome en Android.'
+                )
+              )
+            )
+          );
+        };
+
+        ReactDOM.render(
+          React.createElement(BluetoothTicTacToe),
+          document.getElementById('root')
+        );
+    </script>
+
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <script>
+        // Registrar Service Worker para PWA
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('service-worker.js')
+                .then(reg => console.log('Service Worker registrado', reg))
+                .catch(err => console.log('Error en Service Worker', err));
+        }
+    </script>
+</body>
+</html>
